@@ -712,6 +712,184 @@ class TestAttachmentsExportFlag:
         assert page.attachments[0].id == "att-1"
 
 
+class TestAttachmentExtensionWhitelist:
+    """Tests for the export.attachment_extensions whitelist."""
+
+    def test_whitelist_filters_referenced_attachments(self) -> None:
+        pdf = _make_attachment("1", "f1", title="doc.pdf", media_type="application/pdf")
+        png = _make_attachment("2", "f2", title="pic.png", media_type="image/png")
+        page = _make_page(
+            body='<a data-linked-resource-id="1">doc.pdf</a><img data-linked-resource-id="2">',
+            body_export="",
+            attachments=[pdf, png],
+        )
+        with patch("confluence_markdown_exporter.confluence.settings") as s:
+            s.export.attachments_export = "referenced"
+            s.export.attachment_extensions = "pdf,docx"
+            result = page._attachments_for_export()
+        assert result == [pdf]
+
+    def test_whitelist_filters_all_mode(self) -> None:
+        pdf = _make_attachment("1", "f1", title="doc.pdf", media_type="application/pdf")
+        png = _make_attachment("2", "f2", title="pic.png", media_type="image/png")
+        page = _make_page(body="", body_export="", attachments=[pdf, png])
+        with patch("confluence_markdown_exporter.confluence.settings") as s:
+            s.export.attachments_export = "all"
+            s.export.attachment_extensions = "pdf"
+            result = page._attachments_for_export()
+        assert result == [pdf]
+
+    def test_empty_whitelist_keeps_every_attachment(self) -> None:
+        pdf = _make_attachment("1", "f1", title="doc.pdf", media_type="application/pdf")
+        png = _make_attachment("2", "f2", title="pic.png", media_type="image/png")
+        page = _make_page(body="", body_export="", attachments=[pdf, png])
+        with patch("confluence_markdown_exporter.confluence.settings") as s:
+            s.export.attachments_export = "all"
+            s.export.attachment_extensions = ""
+            result = page._attachments_for_export()
+        assert result == [pdf, png]
+
+    def test_whitelist_is_case_insensitive_and_dot_optional(self) -> None:
+        pdf = _make_attachment("1", "f1", title="doc.pdf", media_type="application/pdf")
+        page = _make_page(body="", body_export="", attachments=[pdf])
+        with patch("confluence_markdown_exporter.confluence.settings") as s:
+            s.export.attachments_export = "all"
+            s.export.attachment_extensions = " .PDF "
+            result = page._attachments_for_export()
+        assert result == [pdf]
+
+    def test_drawio_preview_requires_compound_extension(self) -> None:
+        """draw.io previews export as .drawio.png, so a bare `png` entry must not match."""
+        preview = _make_attachment(
+            "1", "f1", title="diagram.png", media_type="image/png", comment="draw.io preview"
+        )
+        page = _make_page(body="", body_export="", attachments=[preview])
+        with patch("confluence_markdown_exporter.confluence.settings") as s:
+            s.export.attachments_export = "all"
+            s.export.attachment_extensions = "png"
+            assert page._attachments_for_export() == []
+            s.export.attachment_extensions = "drawio.png"
+            assert page._attachments_for_export() == [preview]
+
+
+class TestAttachmentExtensionWhitelistCleanup:
+    """Tests for the on-disk cleanup of attachments excluded by the whitelist."""
+
+    def _make_attachment_mock(
+        self, att_id: str, extension: str = ".pdf", version: int = 3
+    ) -> MagicMock:
+        att = MagicMock()
+        att.id = att_id
+        att.extension = extension
+        att.version.number = version
+        att.export_path = Path(f"attachments/{att_id}{extension}")
+        return att
+
+    def _make_page_mock(self, attachments: list, to_export: list) -> MagicMock:
+        page = MagicMock()
+        page.id = 42
+        page.attachments = attachments
+        page._attachments_for_export.return_value = to_export
+        return page
+
+    def test_excluded_attachment_file_is_deleted(self, tmp_path: Path) -> None:
+        allowed = self._make_attachment_mock("att-1", ".pdf")
+        excluded = self._make_attachment_mock("att-2", ".png")
+        page = self._make_page_mock([allowed, excluded], [allowed])
+        (tmp_path / "attachments").mkdir()
+        (tmp_path / "attachments" / "att-1.pdf").write_text("keep")
+        (tmp_path / "attachments" / "att-2.png").write_text("drop")
+
+        with (
+            patch("confluence_markdown_exporter.confluence.settings") as mock_settings,
+            patch("confluence_markdown_exporter.confluence.LockfileManager") as mock_lockfile,
+            patch("confluence_markdown_exporter.confluence.get_stats"),
+        ):
+            mock_settings.export.attachments_export = "referenced"
+            mock_settings.export.output_path = tmp_path
+            mock_lockfile.get_page_attachment_entries.return_value = {
+                "att-1": AttachmentEntry(version=3, path="attachments/att-1.pdf"),
+                "att-2": AttachmentEntry(version=3, path="attachments/att-2.png"),
+            }
+
+            result = Page.export_attachments(page)
+
+        assert not (tmp_path / "attachments" / "att-2.png").exists()
+        assert (tmp_path / "attachments" / "att-1.pdf").exists()
+        assert "att-2" not in result
+        assert "att-1" in result
+        page._attachments_for_export.assert_called_once()
+
+    def test_second_run_touches_nothing(self, tmp_path: Path) -> None:
+        """Once the lockfile entry is gone, the excluded attachment is never revisited."""
+        allowed = self._make_attachment_mock("att-1", ".pdf")
+        excluded = self._make_attachment_mock("att-2", ".png")
+        page = self._make_page_mock([allowed, excluded], [allowed])
+        (tmp_path / "attachments").mkdir()
+        (tmp_path / "attachments" / "att-1.pdf").write_text("keep")
+        # A file at the excluded path that the lockfile no longer tracks must survive.
+        (tmp_path / "attachments" / "att-2.png").write_text("stray")
+
+        with (
+            patch("confluence_markdown_exporter.confluence.settings") as mock_settings,
+            patch("confluence_markdown_exporter.confluence.LockfileManager") as mock_lockfile,
+            patch("confluence_markdown_exporter.confluence.get_stats"),
+        ):
+            mock_settings.export.attachments_export = "referenced"
+            mock_settings.export.output_path = tmp_path
+            mock_lockfile.get_page_attachment_entries.return_value = {
+                "att-1": AttachmentEntry(version=3, path="attachments/att-1.pdf"),
+            }
+
+            result = Page.export_attachments(page)
+
+        assert (tmp_path / "attachments" / "att-2.png").exists()
+        assert "att-2" not in result
+        allowed.export.assert_not_called()
+        excluded.export.assert_not_called()
+
+    def test_allowed_attachment_is_skipped_when_unchanged(self, tmp_path: Path) -> None:
+        allowed = self._make_attachment_mock("att-1", ".pdf")
+        page = self._make_page_mock([allowed], [allowed])
+        (tmp_path / "attachments").mkdir()
+        (tmp_path / "attachments" / "att-1.pdf").write_text("keep")
+
+        with (
+            patch("confluence_markdown_exporter.confluence.settings") as mock_settings,
+            patch("confluence_markdown_exporter.confluence.LockfileManager") as mock_lockfile,
+            patch("confluence_markdown_exporter.confluence.get_stats"),
+        ):
+            mock_settings.export.attachments_export = "referenced"
+            mock_settings.export.output_path = tmp_path
+            mock_lockfile.get_page_attachment_entries.return_value = {
+                "att-1": AttachmentEntry(version=3, path="attachments/att-1.pdf"),
+            }
+
+            result = Page.export_attachments(page)
+
+        allowed.export.assert_not_called()
+        assert result["att-1"].version == 3
+
+    def test_whitelist_does_not_affect_disabled_mode(self) -> None:
+        """attachments_export=disabled still short-circuits before any cleanup."""
+        excluded = self._make_attachment_mock("att-2", ".png")
+        page = self._make_page_mock([excluded], [])
+
+        with (
+            patch("confluence_markdown_exporter.confluence.settings") as mock_settings,
+            patch("confluence_markdown_exporter.confluence.LockfileManager") as mock_lockfile,
+            patch("confluence_markdown_exporter.confluence.get_stats"),
+        ):
+            mock_settings.export.attachments_export = "disabled"
+            mock_settings.export.attachment_extensions = "pdf"
+
+            result = Page.export_attachments(page)
+
+        assert result == {}
+        mock_lockfile.get_page_attachment_entries.assert_not_called()
+        page._attachments_for_export.assert_not_called()
+
+
 class TestEmbeddedImageWithoutDataIds:
     """Images without drawio in the name and carrying no data-* identifiers must resolve locally.
 

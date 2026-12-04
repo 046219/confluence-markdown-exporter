@@ -166,6 +166,25 @@ Which attachments to download to disk.
 - Default: `referenced`
 - ENV Var: `CME_EXPORT__ATTACHMENTS_EXPORT`
 
+### export.attachment_extensions
+
+Comma-separated whitelist of file extensions to download. Attachments whose extension is not listed are skipped, which keeps unsupported file types out of the output folder — useful when the exported Markdown feeds a RAG system that only accepts a fixed set of formats.
+
+```text
+pdf,doc,docx,txt,xls,xlsx,drawio,md,html,js,json,ppt,pptx
+```
+
+- Case-insensitive, and the leading dot is optional (`pdf` and `.PDF` are equivalent).
+- Empty (default) downloads every extension, i.e. no filtering.
+- Applies to both `export.attachments_export=referenced` and `all`.
+- Files previously exported for a now-excluded attachment are deleted from disk. Only paths tracked in the lockfile are touched, and the lockfile entry is dropped in the same run, so a file is removed at most once and never re-downloaded.
+- With `export.attachments_export=disabled` nothing is downloaded and no cleanup runs.
+- draw.io preview images are exported as `.drawio.png`, so listing `png` does not match them — list `drawio.png` instead.
+- Markdown links to excluded attachments are still rendered (the link text keeps the filename), but the target file will not exist locally.
+
+- Default: `""` (no filtering)
+- ENV Var: `CME_EXPORT__ATTACHMENT_EXTENSIONS`
+
 ### export.image_captions
 
 Whether to export Confluence image captions in the exported Markdown. When enabled, the storage format of each page is fetched (via an additional API body expansion) and `ac:image` captions are extracted and rendered as an italic line directly below the image:

@@ -513,6 +513,20 @@ class ExportConfig(BaseModel):
             "    continue to resolve, but the referenced files will not exist locally."
         ),
     )
+    attachment_extensions: str = Field(
+        default="",
+        title="Attachment Extension Whitelist",
+        description=(
+            "Comma-separated list of file extensions to download, e.g. "
+            '"pdf,docx,xlsx". Case-insensitive; the leading dot is optional.\n'
+            "Leave empty to download every attachment (default).\n"
+            "Attachments whose extension is not listed are skipped and any file "
+            "previously exported for them is removed from disk.\n"
+            "Note: draw.io preview images are exported as `.drawio.png`, so "
+            "listing `png` does not match them - list `drawio.png` instead."
+        ),
+        examples=["pdf,doc,docx,txt,xls,xlsx,drawio,md,html,js,json,ppt,pptx"],
+    )
     image_captions: bool = Field(
         default=False,
         title="Image Captions",

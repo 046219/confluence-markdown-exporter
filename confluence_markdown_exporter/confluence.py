@@ -73,6 +73,7 @@ from confluence_markdown_exporter.utils.app_data_store import get_settings
 from confluence_markdown_exporter.utils.app_data_store import normalize_instance_url
 from confluence_markdown_exporter.utils.drawio_converter import load_and_parse_drawio
 from confluence_markdown_exporter.utils.export import github_heading_slug
+from confluence_markdown_exporter.utils.export import parse_allowed_extensions
 from confluence_markdown_exporter.utils.export import sanitize_filename
 from confluence_markdown_exporter.utils.export import sanitize_key
 from confluence_markdown_exporter.utils.export import save_file
@@ -1661,24 +1662,31 @@ class Page(Document):
 
     def _attachments_for_export(self) -> list["Attachment"]:
         """Return the subset of attachments that should be exported for this page."""
+        allowed_extensions = parse_allowed_extensions(settings.export.attachment_extensions)
+
         if settings.export.attachments_export == "all":
-            return list(self.attachments)
+            candidates = list(self.attachments)
+        else:
+            bodies = self.body + self.body_export
+            clientside_names = self._clientside_macro_attachment_names()
 
-        bodies = self.body + self.body_export
-        clientside_names = self._clientside_macro_attachment_names()
+            candidates = [
+                a
+                for a in self.attachments
+                if (
+                    a.file_id in bodies
+                    or a.id in bodies
+                    or a.title in bodies
+                    or a.title.replace(" ", "%20") in bodies
+                    or a.title in clientside_names
+                    or a.title.replace(" ", "%20") in clientside_names
+                )
+            ]
 
-        return [
-            a
-            for a in self.attachments
-            if (
-                a.file_id in bodies
-                or a.id in bodies
-                or a.title in bodies
-                or a.title.replace(" ", "%20") in bodies
-                or a.title in clientside_names
-                or a.title.replace(" ", "%20") in clientside_names
-            )
-        ]
+        if not allowed_extensions:
+            return candidates
+
+        return [a for a in candidates if a.extension.lower() in allowed_extensions]
 
     def export_attachments(self) -> dict[str, AttachmentEntry]:
         if settings.export.attachments_export == "disabled":
@@ -1689,7 +1697,11 @@ class Page(Document):
         output_path = settings.export.output_path
         stats = get_stats()
 
-        for attachment in self._attachments_for_export():
+        # Resolve the export set once: the "referenced" mode re-parses the page
+        # storage XML on every call, so calling it twice would double the work.
+        to_export = self._attachments_for_export()
+
+        for attachment in to_export:
             att_id = attachment.id
             att_version = attachment.version.number if attachment.version else 0
 
@@ -1721,6 +1733,23 @@ class Page(Document):
                 old_file.unlink(missing_ok=True)
                 logger.info("Deleted old attachment file: %s", old_entry.path)
                 stats.inc_attachments_removed()
+
+        # Clean up files of attachments that are no longer exported (e.g. excluded
+        # by the extension whitelist). Only paths tracked by the lockfile are
+        # touched, so unrelated files on disk are never removed. The lockfile
+        # entry disappears in the same run, so this happens at most once per
+        # attachment and never triggers a re-download loop.
+        exported_ids = {a.id for a in to_export}
+        exported_paths = {a.export_path for a in to_export}
+        excluded_ids = {a.id for a in self.attachments} - exported_ids
+        for att_id in excluded_ids:
+            old_entry = old_entries.get(att_id)
+            if old_entry is None or Path(old_entry.path) in exported_paths:
+                continue
+            old_file = output_path / old_entry.path
+            old_file.unlink(missing_ok=True)
+            logger.info("Deleted attachment file excluded from export: %s", old_entry.path)
+            stats.inc_attachments_removed()
 
         return new_entries
 

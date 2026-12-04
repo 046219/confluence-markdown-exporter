@@ -9,6 +9,7 @@ import pytest
 
 from confluence_markdown_exporter.utils.export import escape_character_class
 from confluence_markdown_exporter.utils.export import github_heading_slug
+from confluence_markdown_exporter.utils.export import parse_allowed_extensions
 from confluence_markdown_exporter.utils.export import parse_encode_setting
 from confluence_markdown_exporter.utils.export import sanitize_filename
 from confluence_markdown_exporter.utils.export import sanitize_key
@@ -61,6 +62,31 @@ class TestParseEncodeSetting:
         """Test that malformed JSON returns empty dict."""
         result = parse_encode_setting('"key":"value",')
         assert result == {}
+
+
+class TestParseAllowedExtensions:
+    """Test cases for parse_allowed_extensions function."""
+
+    def test_empty_string_means_no_filtering(self) -> None:
+        assert parse_allowed_extensions("") == set()
+
+    def test_whitespace_only_means_no_filtering(self) -> None:
+        assert parse_allowed_extensions("   ") == set()
+
+    def test_simple_list(self) -> None:
+        assert parse_allowed_extensions("pdf,docx") == {".pdf", ".docx"}
+
+    def test_leading_dots_and_case_are_normalized(self) -> None:
+        assert parse_allowed_extensions(".PDF, .Xlsx") == {".pdf", ".xlsx"}
+
+    def test_whitespace_and_empty_items_are_ignored(self) -> None:
+        assert parse_allowed_extensions(" pdf , , docx ,") == {".pdf", ".docx"}
+
+    def test_compound_extension_is_preserved(self) -> None:
+        assert parse_allowed_extensions("drawio.png") == {".drawio.png"}
+
+    def test_duplicates_collapse(self) -> None:
+        assert parse_allowed_extensions("pdf,PDF,.pdf") == {".pdf"}
 
 
 class TestSaveFile:

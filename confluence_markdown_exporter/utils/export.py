@@ -49,6 +49,35 @@ def parse_encode_setting(encode_setting: str) -> dict[str, str]:
     return {}
 
 
+def parse_allowed_extensions(raw: str) -> set[str]:
+    """Parse a comma-separated attachment extension whitelist.
+
+    Args:
+        raw: Comma-separated extensions, e.g. "pdf, docx, .xlsx"
+
+    Returns:
+        Set of normalized extensions, each lowercased and prefixed with a dot.
+        An empty set means "no filtering" (every extension is allowed).
+
+    Examples:
+        "" -> set()
+        "pdf,docx" -> {".pdf", ".docx"}
+        ".PDF, .Xlsx" -> {".pdf", ".xlsx"}
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return set()
+
+    extensions: set[str] = set()
+    for part in raw.split(","):
+        extension = part.strip().lower()
+        if not extension:
+            continue
+        if not extension.startswith("."):
+            extension = f".{extension}"
+        extensions.add(extension)
+    return extensions
+
+
 def save_file(file_path: Path, content: str | bytes) -> None:
     """Save content to a file, creating parent directories as needed."""
     file_path.parent.mkdir(parents=True, exist_ok=True)
